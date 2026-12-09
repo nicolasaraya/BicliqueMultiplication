@@ -2,7 +2,7 @@
 CXX = g++
 SRC = biclique_boolean.cpp matrix_boolean.cpp multiplicator_boolean.cpp Utils.cpp
 OBJ = $(SRC:.cpp=.o)
-TARGET = ng merged pow4 bin2Txt
+TARGET = ng merged pow4 bin2Txt ng_anchored
 
 # Define MEMORY and DEBUG via command line if needed
 # e.g. make DEBUG=1 MEMORY=1
@@ -37,6 +37,9 @@ merged: $(OBJ) ng_merged.cpp
 
 pow4: $(OBJ) ng_pow4.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
+
+ng_anchored: $(OBJ) anchored_boolean.o ng_anchored.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl
 
 bin2Txt: $(OBJ) bin2Txt.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
