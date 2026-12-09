@@ -28,3 +28,5 @@ test/matrix_compressed_powBicFull.txt
 ng
 ng
 ng_anchored
+pow2
+test_portable_equiv

@@ -165,15 +165,13 @@ void powBicl(Matrix* matrix, Biclique* biclique)
 
 void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& outBiclique)
 {
-  matrix->make_csr();
-  matrix->make_csc();
+  matrix->make_csr();  // no CSC of A: every product is built from the CSR
 
   biclique->make_csr();
   biclique->make_csc();
 
   #if DEBUG
   matrix->get_csr()->print();
-  matrix->get_csc()->print();
   biclique->print_csr();
   biclique->print_csc();
   #endif
@@ -187,7 +185,7 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
   TIMERSTART(TOTAL);
   TIMERSTART(total_operations);
   TIMERSTART(AxA);
-  auto* AxA = mult(matrix->get_csc(), matrix->get_csr());
+  auto* AxA = mult_gustavson(matrix->get_csr(), matrix->get_csr());
   TIMERSTOP(AxA);
   
   #if DEBUG
@@ -198,7 +196,7 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
   #endif
 
   TIMERSTART(Axb);
-  auto* Axb = compute_intersections(matrix->get_csc(), biclique);
+  auto* Axb = compute_intersections_csr(matrix->get_csr(), biclique);
   TIMERSTOP(Axb);
   #if DEBUG
   std::cout << "Axb intersections:" << std::endl;
@@ -206,10 +204,9 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
     std::cout << inter << std::endl;
   }
   #endif
-  matrix->delete_csc();
 
   TIMERSTART(bxA);
-  auto* bxAinter = compute_intersections(biclique, matrix->get_csr());
+  auto* bxAinter = compute_intersections_stamp(biclique, matrix->get_csr());
   TIMERSTOP(bxA);
   #if DEBUG
   std::cout << "bxA intersections:" << std::endl;
@@ -222,7 +219,7 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
   delete matrix;
 
   TIMERSTART(bxb);
-  auto* bxbinter = compute_intersections(biclique, biclique);
+  auto* bxbinter = compute_intersections_stamp(biclique, biclique);
   TIMERSTOP(bxb);
   #if DEBUG
   std::cout << "bxb intersections:" << std::endl;
@@ -234,8 +231,13 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
   
   TIMERSTART(join);
 
-  Axb->insert(Axb->end(), bxAinter->begin(), bxAinter->end());
-  Axb->insert(Axb->end(), bxbinter->begin(), bxbinter->end());
+  Axb->reserve(Axb->size() + bxAinter->size() + bxbinter->size());
+  Axb->insert(Axb->end(), std::make_move_iterator(bxAinter->begin()), std::make_move_iterator(bxAinter->end()));
+  delete bxAinter;
+  bxAinter = nullptr;
+  Axb->insert(Axb->end(), std::make_move_iterator(bxbinter->begin()), std::make_move_iterator(bxbinter->end()));
+  delete bxbinter;
+  bxbinter = nullptr;
 
   outBiclique = new Biclique(Axb);
 
@@ -255,6 +257,7 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
   
   auto newPath = utils::modify_path(pathMatrix, "_powBic_cm.bin");
   outMatrix->setPath(newPath);
+#ifndef POW_NO_SAVE  // POW_NO_SAVE: measure only the product (no files, no expansion)
   outMatrix->saveBin(newPath);
   auto newPathBic = utils::modify_path(pathBicliques, "_powBic_cb.bin");
   outBiclique->setFile(newPathBic);
@@ -310,10 +313,13 @@ void powBicl(Matrix* matrix, Biclique* biclique, Matrix*& outMatrix, Biclique*& 
     }
   }
 
+#endif
   delete bxAinter;
   delete bxbinter;
   delete biclique;
+#ifndef POW_NO_SAVE
   delete csrBicl;
+#endif
   
   return;
 }
@@ -1268,4 +1274,160 @@ Biclique* biclique_add(Biclique* a, Biclique* b, std::vector<Inters_Bicl>* inter
 
 #endif
 
+// ---------------------------------------------------------------------------
+// Portable optimizations (taken from anchored_boolean.cpp). Same output as the
+// heap/CSC versions, built row by row with stamp arrays (no per-element
+// allocations, no CSC copy of A, no sort of repeated columns).
+// ---------------------------------------------------------------------------
+namespace {
 
+const uint32_t NO_ID = UINT32_MAX;
+
+// marks of b as a dense CSR: id -> bicliques of b with that id in S
+struct DenseMarks
+{
+  std::vector<uint64_t> pos;
+  std::vector<uint32_t> idx;
+  uint32_t n = 0;  // ids < n
+
+  explicit DenseMarks(Biclique* b)
+  {
+    auto& M = *b->get_marks();
+    for (auto& m : M)
+      if (m.first + 1 > n) n = m.first + 1;
+    pos.assign(n + 1, 0);
+    for (auto& m : M) pos[m.first + 1] = m.second.size();
+    for (uint32_t t = 0; t < n; t++) pos[t + 1] += pos[t];
+    idx.resize(pos[n]);
+    for (auto& m : M) std::copy(m.second.begin(), m.second.end(), idx.begin() + pos[m.first]);
+  }
+  inline uint64_t begin(uint32_t t) const { return t < n ? pos[t] : 0; }
+  inline uint64_t end(uint32_t t) const { return t < n ? pos[t + 1] : 0; }
+};
+
+uint32_t maxColBicliques(Biclique* b)
+{
+  uint32_t m = 0;
+  for (auto* x : *b->get_csr())
+    if (not x->col_ind->empty() and x->col_ind->back() > m) m = x->col_ind->back();
+  return m;
+}
+
+}  // namespace
+
+// A x B, both CSR (row_id sorted), Gustavson with a stamp per column
+csr_matrix* mult_gustavson(csr_matrix* A, csr_matrix* B)
+{
+  uint32_t n = 0;
+  for (uint32_t r : B->row_id) if (r + 1 > n) n = r + 1;
+  uint32_t nc = 0;
+  for (uint32_t c : B->col_ind) if (c + 1 > nc) nc = c + 1;
+
+  std::vector<uint32_t> ridx(n, NO_ID);
+  for (uint32_t q = 0; q < B->row_id.size(); q++) ridx[B->row_id[q]] = q;
+  std::vector<uint32_t> stamp(nc, NO_ID);
+
+  auto* res = new csr_matrix();
+  res->row_ptr.push_back(0);
+  for (uint32_t i = 0; i < A->row_id.size(); i++) {
+    size_t start = res->col_ind.size();
+    for (size_t x = A->row_ptr[i]; x < A->row_ptr[i + 1]; x++) {
+      uint32_t t = A->col_ind[x];
+      if (t >= n or ridx[t] == NO_ID) continue;
+      for (size_t y = B->row_ptr[ridx[t]]; y < B->row_ptr[ridx[t] + 1]; y++) {
+        uint32_t c = B->col_ind[y];
+        if (stamp[c] != i) stamp[c] = i, res->col_ind.push_back(c);
+      }
+    }
+    if (res->col_ind.size() > start) {
+      std::sort(res->col_ind.begin() + start, res->col_ind.end());
+      res->row_id.push_back(A->row_id[i]);
+      res->row_ptr.push_back(res->col_ind.size());
+      res->max_row = A->row_id[i];
+    }
+  }
+  return res;
+}
+
+// A x b from the CSR of A: S_l = rows i of A with an edge into S of biclique l
+std::vector<Inters_Bicl>* compute_intersections_csr(csr_matrix* A_csr, Biclique* b)
+{
+  auto& B = *b->get_csr();
+  DenseMarks mk(b);
+  std::vector<std::vector<uint32_t>> S(B.size());
+  std::vector<uint32_t> last(B.size(), NO_ID);
+  for (uint32_t i = 0; i < A_csr->row_id.size(); i++) {
+    uint32_t row = A_csr->row_id[i];
+    for (size_t x = A_csr->row_ptr[i]; x < A_csr->row_ptr[i + 1]; x++) {
+      uint32_t t = A_csr->col_ind[x];
+      for (uint64_t y = mk.begin(t); y < mk.end(t); y++) {
+        uint32_t l = mk.idx[y];
+        if (last[l] != i) last[l] = i, S[l].push_back(row);  // rows come sorted
+      }
+    }
+  }
+  auto* inters = new std::vector<Inters_Bicl>();
+  for (size_t l = 0; l < B.size(); l++) {
+    if (S[l].empty() or B[l]->col_ind->empty()) continue;
+    Inters_Bicl p;
+    p.S = std::move(S[l]);
+    p.C.assign(B[l]->col_ind->begin(), B[l]->col_ind->end());
+    inters->push_back(std::move(p));
+  }
+  return inters;
+}
+
+// b x A with a stamp per column (replaces gather + sort + unique)
+std::vector<Inters_Bicl>* compute_intersections_stamp(Biclique* b, csr_matrix* A_csr)
+{
+  uint32_t n = 0;
+  for (uint32_t r : A_csr->row_id) if (r + 1 > n) n = r + 1;
+  uint32_t nc = 0;
+  for (uint32_t c : A_csr->col_ind) if (c + 1 > nc) nc = c + 1;
+  std::vector<uint32_t> ridx(n, NO_ID), stamp(nc, NO_ID);
+  for (uint32_t q = 0; q < A_csr->row_id.size(); q++) ridx[A_csr->row_id[q]] = q;
+
+  auto& B = *b->get_csr();
+  auto* inters = new std::vector<Inters_Bicl>();
+  inters->reserve(B.size());
+  for (uint32_t l = 0; l < B.size(); l++) {
+    Inters_Bicl p;
+    p.S.assign(B[l]->row_id->begin(), B[l]->row_id->end());
+    for (uint32_t t : *B[l]->col_ind) {
+      if (t >= n or ridx[t] == NO_ID) continue;
+      for (size_t y = A_csr->row_ptr[ridx[t]]; y < A_csr->row_ptr[ridx[t] + 1]; y++) {
+        uint32_t c = A_csr->col_ind[y];
+        if (stamp[c] != l) stamp[c] = l, p.C.push_back(c);
+      }
+    }
+    std::sort(p.C.begin(), p.C.end());
+    inters->push_back(std::move(p));
+  }
+  return inters;
+}
+
+// a x b with dense marks and stamps per biclique of b and per column
+std::vector<Inters_Bicl>* compute_intersections_stamp(Biclique* a, Biclique* b)
+{
+  auto& Ab = *a->get_csr();
+  auto& Bb = *b->get_csr();
+  DenseMarks mk(b);
+  std::vector<uint32_t> bstamp(Bb.size(), NO_ID), stamp(maxColBicliques(b) + 1, NO_ID);
+  auto* inters = new std::vector<Inters_Bicl>();
+  inters->reserve(Ab.size());
+  for (uint32_t i = 0; i < Ab.size(); i++) {
+    Inters_Bicl p;
+    p.S.assign(Ab[i]->row_id->begin(), Ab[i]->row_id->end());
+    for (uint32_t t : *Ab[i]->col_ind)
+      for (uint64_t y = mk.begin(t); y < mk.end(t); y++) {
+        uint32_t l = mk.idx[y];
+        if (bstamp[l] == i) continue;
+        bstamp[l] = i;
+        for (uint32_t c : *Bb[l]->col_ind)
+          if (stamp[c] != i) stamp[c] = i, p.C.push_back(c);
+      }
+    std::sort(p.C.begin(), p.C.end());
+    inters->push_back(std::move(p));
+  }
+  return inters;
+}

@@ -98,8 +98,14 @@ csr_matrix* csrFromIntersBicl(Biclique* b, std::vector<Inters_Bicl>* intersectio
 Biclique* bicliqueFromIntersBicl(Biclique* b, std::vector<Inters_Bicl>* intersections);
 #endif
 csr_matrix* csr_add(csr_matrix* A, csr_matrix* B);
+
+// portable optimizations (same output, see multiplicator_boolean.cpp)
+csr_matrix* mult_gustavson(csr_matrix* A, csr_matrix* B);                            //AxA
+std::vector<Inters_Bicl>* compute_intersections_csr(csr_matrix* A_csr, Biclique* b);  //Axb
+std::vector<Inters_Bicl>* compute_intersections_stamp(Biclique* b, csr_matrix* A_csr); //bxA
+std::vector<Inters_Bicl>* compute_intersections_stamp(Biclique* a, Biclique* b);       //bxb
 #if 0
 Biclique* biclique_add(Biclique* a, Biclique* b, std::vector<Inters_Bicl>* interA, std::vector<Inters_Bicl>* interB);
 #endif
 
-#endif
+#endif

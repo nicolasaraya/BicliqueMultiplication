@@ -34,30 +34,34 @@ Biclique::Biclique(std::vector<Inters_Bicl>* intersections) : Biclique()
 {
   TIMERSTART(BUILD_CSR_BICLIQUE_FROM_INTERS);
 
-  std::map<uint32_t, std::vector<uint32_t>> tempMark;
-  for (auto bic : *intersections) {
+  // bicliques take the vectors (no copies); marks by counting (no std::map)
+  uint32_t n = 0;
+  csr->reserve(intersections->size());
+  for (auto& bic : *intersections) {
     if (bic.S.empty() or bic.C.empty()) {
       continue;
     }
-
     auto b = new csr_biclique();
+    *b->row_id = std::move(bic.S);
+    *b->col_ind = std::move(bic.C);
     csr->push_back(b);
-
-
-    for (size_t i = 0; i < bic.S.size(); i++) {
-      b->row_id->push_back(bic.S[i]);
-      tempMark[b->row_id->back()].push_back(csr->size()-1);
-    }
-    for (size_t i = 0; i < bic.C.size(); i++) {
-      b->col_ind->push_back(bic.C[i]);
-    }
     if (max_row < b->row_id->back()) max_row = b->row_id->back();
-    num_edges += bic.C.size() * bic.S.size();
+    if (n < b->row_id->back() + 1) n = b->row_id->back() + 1;
+    num_edges += b->col_ind->size() * b->row_id->size();
   }
 
-  for (auto i : tempMark) {
-    marks->emplace_back(i.first, i.second);
-  }
+  std::vector<uint32_t> cnt(n, 0);
+  for (auto* b : *csr)
+    for (uint32_t r : *b->row_id) cnt[r]++;
+  std::vector<uint32_t> slot(n, UINT32_MAX);
+  for (uint32_t t = 0; t < n; t++)
+    if (cnt[t]) {
+      slot[t] = marks->size();
+      marks->emplace_back(t, std::vector<uint32_t>());
+      marks->back().second.reserve(cnt[t]);
+    }
+  for (uint32_t l = 0; l < csr->size(); l++)
+    for (uint32_t r : *(*csr)[l]->row_id) (*marks)[slot[r]].second.push_back(l);
 
   delete intersections;
   std::cout << "Bicliques readed: " << csr->size() << std::endl;
