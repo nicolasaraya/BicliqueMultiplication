@@ -60,7 +60,7 @@ can be multiplied again.
 
 ```bash
 make ng_anchored
-./ng_anchored <compressed.bin> <bicliques.bin> P [--check K] [--min-area A] [--min-side S] [--save]
+./ng_anchored <compressed.bin> <bicliques.bin> P [--check K] [--min-area A] [--min-side S] [--save] [--approx N] [--approx-input]
 ```
 
 It computes A^2, A^4, ... up to A^P by squaring, like `pow4`. `--check K`
@@ -78,3 +78,22 @@ from the bytes `saveBin` writes, over the distinct edges of A^4):
 
 `powBicl` stores each edge of A^4 2.3 (Stanford) and 2.5 (Google) times on
 average; `ng_anchored` stores it once.
+
+### Approximate fusion of the residual (`--approx N`)
+
+After every product, `--approx N` runs N passes of `absorbResidual`
+(`anchored_boolean.cpp`): the residual rows are clustered by MinHash, and in
+each cluster a biclique S x C is grown greedily from the longest row while it
+saves space (|S|, |C| >= 2, |S|*|C| >= `--min-area`). Its cells leave the
+residual, so the result is still exact and has no repeated cells
+(`--check` verifies it). `--approx-input` also applies it to the input; with
+the extractor's output this barely changes anything.
+
+A sparser residual of A^2 also makes the next product cheaper. A^4 = (A^2)^2,
+same inputs as above:
+
+| | web-Stanford: A^4 product | fusion time | residual of A^4 | bpe | web-Google: A^4 product | fusion time | residual of A^4 | bpe |
+|---|---|---|---|---|---|---|---|---|
+| `ng_anchored 4` | 4.48 s | - | 4.95 % | 4.41 | 14.16 s | - | 17.6 % | 8.54 |
+| `ng_anchored 4 --approx 1` | 4.20 s | 0.28 s | 2.47 % | 3.69 | 12.38 s | 1.14 s | 7.8 % | 5.74 |
+| `ng_anchored 4 --approx 3` | 4.09 s | 0.47 s | 1.22 % | 3.38 | 11.85 s | 1.98 s | 4.4 % | 4.98 |
