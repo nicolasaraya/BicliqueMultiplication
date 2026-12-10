@@ -38,4 +38,24 @@ void multAnchored(Matrix* X, Biclique* bx, Matrix* Y, Biclique* by,
                   uint64_t minArea = 100, uint32_t minSide = 1,
                   AnchoredStats* stats = nullptr);
 
+// Approximate fusion: moves cells of the residual of M into new bicliques of
+// B, so that the residual gets sparser. In each pass the residual rows are
+// clustered by MinHash (two hashes; rows of a cluster probably share many
+// columns) and, inside each cluster, a biclique S x C is grown greedily from
+// the longest row: rows are added by decreasing overlap while
+// |S|*|C| - |S| - |C| grows. A biclique is kept if |S|,|C| >= 2,
+// |S|*|C| >= minArea and it saves space; its cells are removed from the
+// residual. Only residual cells move, so the result still has no repeated
+// cells. The marks of B are rebuilt.
+
+struct AbsorbStats
+{
+  uint64_t cellsBefore = 0, cellsAfter = 0;  // residual cells
+  uint64_t bicliques = 0;                    // new bicliques
+  uint64_t clusters = 0;                     // clusters with >= 2 rows
+};
+
+void absorbResidual(Matrix* M, Biclique* B, int passes = 3, uint64_t minArea = 100,
+                    uint32_t maxCluster = 256, AbsorbStats* stats = nullptr);
+
 #endif

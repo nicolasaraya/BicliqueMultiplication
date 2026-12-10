@@ -342,3 +342,175 @@ void multAnchored(Matrix* X, Biclique* bx, Matrix* Y, Biclique* by,
     stats->cells = cells;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Approximate fusion of the residual (see anchored_boolean.hpp)
+// ---------------------------------------------------------------------------
+namespace {
+
+inline uint64_t mix64(uint64_t x)
+{
+  x += 0x9e3779b97f4a7c15ULL;
+  x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+  x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+  return x ^ (x >> 31);
+}
+
+}  // namespace
+
+void absorbResidual(Matrix* M, Biclique* B, int passes, uint64_t minArea, uint32_t maxCluster,
+                    AbsorbStats* stats)
+{
+  TIMERSTART(ABSORB_TOTAL);
+  csr_matrix* R = M->get_csr();
+  const uint32_t nr = R->row_id.size();
+  uint32_t n = 0;  // 1 + largest column
+  for (uint32_t c : R->col_ind)
+    if (c >= n) n = c + 1;
+  // row q lives in col_ind[row_ptr[q] .. row_ptr[q] + len[q]); removals compact it in place
+  std::vector<uint32_t> len(nr);
+  for (uint32_t q = 0; q < nr; q++) len[q] = R->row_ptr[q + 1] - R->row_ptr[q];
+  auto row = [&](uint32_t q) { return R->col_ind.data() + R->row_ptr[q]; };
+
+  AbsorbStats st;
+  st.cellsBefore = R->nEdges();
+  std::vector<uint32_t> inC(n, 0), inR(n, 0);  // stamps: column in current C / in row r
+  uint32_t epoch = 0;
+  std::vector<std::pair<uint64_t, uint32_t>> key;
+  std::vector<std::pair<uint32_t, uint32_t>> cand;  // (overlap with seed, row)
+  std::vector<uint32_t> C, bestC, S, Q;
+  std::vector<char> used(nr, 0);
+
+  for (int pass = 0; pass < passes; pass++) {
+    // MinHash key of every row with >= 2 columns
+    key.clear();
+    uint64_t s1 = mix64(2 * pass + 1), s2 = mix64(2 * pass + 2);
+    for (uint32_t q = 0; q < nr; q++) {
+      if (len[q] < 2) continue;
+      uint64_t m1 = UINT64_MAX, m2 = UINT64_MAX;
+      const uint32_t* r = row(q);
+      for (uint32_t x = 0; x < len[q]; x++) {
+        m1 = std::min(m1, mix64(r[x] ^ s1));
+        m2 = std::min(m2, mix64(r[x] ^ s2));
+      }
+      key.emplace_back(mix64(m1 ^ (m2 * 0x9e3779b97f4a7c15ULL)), q);
+    }
+    std::sort(key.begin(), key.end());
+    std::fill(used.begin(), used.end(), 0);
+
+    for (size_t a = 0, e; a < key.size(); a = e) {
+      for (e = a + 1; e < key.size() and key[e].first == key[a].first and e - a < maxCluster; e++)
+        ;
+      if (e - a < 2) continue;
+      st.clusters++;
+      Q.clear();
+      for (size_t x = a; x < e; x++) Q.push_back(key[x].second);
+      std::sort(Q.begin(), Q.end(), [&](uint32_t x, uint32_t y) { return len[x] > len[y]; });
+      int fails = 0;
+      for (uint32_t seed : Q) {
+        if (used[seed] or len[seed] < 2) continue;
+        // overlap of every other row with the seed
+        ++epoch;
+        const uint32_t* sr = row(seed);
+        for (uint32_t x = 0; x < len[seed]; x++) inC[sr[x]] = epoch;
+        cand.clear();
+        for (uint32_t q : Q) {
+          if (q == seed or used[q] or len[q] < 2) continue;
+          uint32_t ov = 0;
+          const uint32_t* r = row(q);
+          for (uint32_t x = 0; x < len[q]; x++) ov += inC[r[x]] == epoch;
+          if (ov >= 2) cand.emplace_back(ov, q);
+        }
+        std::sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) {
+          return x.first != y.first ? x.first > y.first : x.second < y.second;
+        });
+        // grow S x C greedily, keep the prefix with the largest saving
+        C.assign(sr, sr + len[seed]);
+        S.assign(1, seed);
+        int64_t bestGain = 0;
+        size_t bestS = 0;
+        for (auto& cr : cand) {
+          ++epoch;
+          const uint32_t* r = row(cr.second);
+          for (uint32_t x = 0; x < len[cr.second]; x++) inR[r[x]] = epoch;
+          size_t k = 0;
+          for (uint32_t c : C)
+            if (inR[c] == epoch) C[k++] = c;
+          if (k < 2) break;
+          C.resize(k);
+          S.push_back(cr.second);
+          int64_t gain = (int64_t)S.size() * C.size() - S.size() - C.size();
+          if (gain > bestGain) bestGain = gain, bestS = S.size(), bestC = C;
+        }
+        if (bestS >= 2 and (uint64_t)bestS * bestC.size() >= minArea) {
+          S.resize(bestS);
+          std::sort(S.begin(), S.end());
+          auto* b = new csr_biclique();
+          for (uint32_t q : S) b->row_id->push_back(R->row_id[q]);
+          b->col_ind->assign(bestC.begin(), bestC.end());
+          B->add_csr(b);
+          st.bicliques++;
+          ++epoch;
+          for (uint32_t c : bestC) inC[c] = epoch;
+          for (uint32_t q : S) {  // remove C from the row, keeping it sorted
+            uint32_t* r = R->col_ind.data() + R->row_ptr[q];
+            uint32_t k = 0;
+            for (uint32_t x = 0; x < len[q]; x++)
+              if (inC[r[x]] != epoch) r[k++] = r[x];
+            len[q] = k;
+            used[q] = 1;
+          }
+          fails = 0;
+        } else {
+          used[seed] = 1;
+          if (++fails >= 3) break;  // this cluster does not pay off
+        }
+      }
+    }
+  }
+
+  // compact the residual
+  {
+    std::vector<uint32_t> ci, ri;
+    std::vector<size_t> rp;
+    uint64_t tot = 0;
+    for (uint32_t q = 0; q < nr; q++) tot += len[q];
+    ci.reserve(tot);
+    rp.push_back(0);
+    for (uint32_t q = 0; q < nr; q++)
+      if (len[q]) {
+        ci.insert(ci.end(), row(q), row(q) + len[q]);
+        ri.push_back(R->row_id[q]);
+        rp.push_back(ci.size());
+      }
+    R->col_ind.swap(ci);
+    R->row_id.swap(ri);
+    R->row_ptr.swap(rp);
+    R->max_row = R->row_id.empty() ? 0 : R->row_id.back();
+  }
+  st.cellsAfter = R->nEdges();
+
+  // marks of B from scratch: id -> bicliques with that id in S
+  {
+    auto& bics = *B->get_csr();
+    uint32_t m = 0;
+    for (auto* b : bics)
+      for (uint32_t r : *b->row_id)
+        if (r >= m) m = r + 1;
+    std::vector<uint32_t> cnt(m, 0), slot(m, NONE);
+    for (auto* b : bics)
+      for (uint32_t r : *b->row_id) cnt[r]++;
+    auto* MK = B->get_marks();
+    MK->clear();
+    for (uint32_t t = 0; t < m; t++)
+      if (cnt[t]) {
+        slot[t] = MK->size();
+        MK->emplace_back(t, std::vector<uint32_t>());
+        MK->back().second.reserve(cnt[t]);
+      }
+    for (uint32_t l = 0; l < bics.size(); l++)
+      for (uint32_t r : *bics[l]->row_id) (*MK)[slot[r]].second.push_back(l);
+  }
+  TIMERSTOP(ABSORB_TOTAL);
+  if (stats) *stats = st;
+}

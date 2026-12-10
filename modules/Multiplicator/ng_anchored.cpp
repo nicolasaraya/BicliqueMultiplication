@@ -5,6 +5,9 @@
 //   --check K   compare K random rows of every power with a direct computation
 //               (P steps over the expanded input) and count repeated cells
 //   --save      write <compressed>_anch<p>_cm.bin and <bicliques>_anch<p>_cb.bin
+//   --approx N  after every product, N passes of absorbResidual (approximate
+//               fusion: similar residual rows -> new bicliques)
+//   --approx-input  also apply it to the input before the first product
 // Run under LD_PRELOAD=libmemtrack.so (repo clean/paper) for heap marks.
 #include "anchored_boolean.hpp"
 #include "biclique_boolean.hpp"
@@ -77,18 +80,21 @@ int main(int argc, char const* argv[])
 {
   if (argc < 4) {
     std::cerr << "usage: ng_anchored <compressed> <bicliques> P [--check K] [--min-area A] "
-                 "[--min-side S] [--save]\n";
+                 "[--min-side S] [--save] [--approx N] [--approx-input]\n";
     return 1;
   }
   int P = std::stoi(argv[3]), K = 0;
   uint64_t minArea = 100;
   uint32_t minSide = 1;
-  bool save = false;
+  bool save = false, approxInput = false;
+  int approx = 0;
   for (int i = 4; i < argc; i++) {
     if (!strcmp(argv[i], "--check") and i + 1 < argc) K = std::stoi(argv[++i]);
     else if (!strcmp(argv[i], "--min-area") and i + 1 < argc) minArea = std::stoull(argv[++i]);
     else if (!strcmp(argv[i], "--min-side") and i + 1 < argc) minSide = std::stoul(argv[++i]);
     else if (!strcmp(argv[i], "--save")) save = true;
+    else if (!strcmp(argv[i], "--approx") and i + 1 < argc) approx = std::stoi(argv[++i]);
+    else if (!strcmp(argv[i], "--approx-input")) approxInput = true;
   }
 
   std::string pathM = argv[1], pathB = argv[2];
@@ -102,6 +108,34 @@ int main(int argc, char const* argv[])
     F = csr_add(X->get_csr(), fromBic);
     delete fromBic;
   }
+  auto sizes = [](const std::string& tag, Matrix* R, Biclique* B) {
+    const csr_matrix* RC = R->get_csr();
+    uint64_t sc = 0, cells = 0, nb = 0, rows = RC->row_id.size(), E = RC->nEdges();
+    for (auto* b : *B->get_csr()) {
+      nb++;
+      sc += b->row_id->size() + b->col_ind->size();
+      cells += (uint64_t)b->row_id->size() * b->col_ind->size();
+    }
+    uint64_t cm = 4 + 8 * rows + 4 * E, cb = nb * 9 + 4 * sc;
+    std::cout << tag << ": residual edges " << E << " (" << 100.0 * E / (E + cells) << "%), bicliques "
+              << nb << ", biclique cells " << cells << ", edges " << E + cells << ", sum S+C " << sc
+              << ", words " << sc + 2 * E << ", file bytes cm " << cm << " cb " << cb
+              << ", bpe (file) " << 8.0 * (cm + cb) / (E + cells) << std::endl;
+  };
+  auto absorb = [&](const std::string& tag, Matrix* R, Biclique* B) {
+    AbsorbStats ab;
+    auto t0 = std::chrono::steady_clock::now();
+    absorbResidual(R, B, approx, minArea, 256, &ab);
+    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::cout << tag << " approx: time " << s << " s, residual " << ab.cellsBefore << " -> "
+              << ab.cellsAfter << ", new bicliques " << ab.bicliques << ", clusters " << ab.clusters
+              << std::endl;
+  };
+  if (approx and approxInput) {
+    sizes("A", X, bx);
+    absorb("A", X, bx);
+    sizes("A", X, bx);
+  }
   memMark("load");
 
   for (int p = 2; p <= P; p *= 2) {
@@ -114,21 +148,16 @@ int main(int argc, char const* argv[])
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     memMark("A^" + std::to_string(p) + " product");
 
-    const csr_matrix* RC = R->get_csr();
-    uint64_t sc = 0, cells = 0, nb = 0, rows = RC->row_id.size(), E = RC->nEdges();
-    for (auto* b : *B->get_csr()) {
-      nb++;
-      sc += b->row_id->size() + b->col_ind->size();
-      cells += (uint64_t)b->row_id->size() * b->col_ind->size();
-    }
-    uint64_t cm = 4 + 8 * rows + 4 * E, cb = nb * 9 + 4 * sc;
     std::cout << "A^" << p << ": time " << s << " s, anchors " << st.anchors << ", cells after (a) "
               << st.cellsA << ", work (a) " << st.opsA << ", pieces " << st.pieces << ", fused "
               << st.fused << std::endl;
-    std::cout << "A^" << p << ": residual edges " << E << ", bicliques " << nb << ", biclique cells "
-              << cells << ", edges " << E + cells << ", sum S+C " << sc << ", words " << sc + 2 * E
-              << ", file bytes cm " << cm << " cb " << cb << ", bpe (file) "
-              << 8.0 * (cm + cb) / (E + cells) << std::endl;
+    std::string tag = "A^" + std::to_string(p);
+    sizes(tag, R, B);
+    if (approx) {
+      absorb(tag, R, B);
+      memMark(tag + " approx");
+      sizes(tag, R, B);
+    }
     if (K) check(F, R, B, p, K);
     if (save) {
       R->saveBin(utils::modify_path(pathM, "_anch" + std::to_string(p) + "_cm.bin"));
