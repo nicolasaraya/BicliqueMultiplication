@@ -2,7 +2,7 @@
 CXX = g++
 SRC = biclique_boolean.cpp matrix_boolean.cpp multiplicator_boolean.cpp Utils.cpp
 OBJ = $(SRC:.cpp=.o)
-TARGET = ng merged pow4 pow2 bin2Txt test_portable_equiv
+TARGET = ng merged pow4 pow2 bin2Txt test_portable_equiv ng_anchors
 
 # Define MEMORY and DEBUG via command line if needed
 # e.g. make DEBUG=1 MEMORY=1
@@ -41,6 +41,9 @@ pow4: $(OBJ) ng_pow4.cpp
 pow2: $(OBJ) ng_pow2.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
+ng_anchors: $(OBJ) AnchorMatrix.o ng_anchors.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $^
+
 test_portable_equiv: $(OBJ) test_portable_equiv.cpp
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
@@ -51,7 +54,7 @@ bin2Txt: $(OBJ) bin2Txt.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJ) $(TARGET)
+	rm -f $(OBJ) AnchorMatrix.o $(TARGET)
 
 git:
 	git push origin ng --force

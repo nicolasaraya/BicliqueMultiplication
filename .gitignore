@@ -2,3 +2,4 @@ datasets/*.bin
 datasets/*.txt
 ng
 biclique_extractor
+ng_anchors

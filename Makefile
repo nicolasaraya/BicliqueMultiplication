@@ -12,7 +12,7 @@ CNR_DIR = $(CURDIR)/datasets
 
 all: biclique_extraction matrix_multiplication
 	@echo "All modules compiled successfully."
-	@echo "Execute './biclique_extractor' for biclique extraction and './ng' for matrix multiplication."
+	@echo "Execute './biclique_extractor' for biclique extraction, './ng' or './ng_anchors' for matrix multiplication."
 
 build_cnr:
 	@echo "Decompressing $(CNR_TAR)..."
@@ -50,9 +50,12 @@ matrix_multiplication:
 		echo "Creating symlink..."; \
 		ln -s modules/Multiplicator/ng; \
 	fi
+	@if [ ! -e ng_anchors ]; then \
+		echo "Creating ng_anchors symlink..."; \
+		ln -s modules/Multiplicator/ng_anchors; \
+	fi
 
 sync:
 	git subtree pull --prefix=modules/BicliqueExtraction BicliqueExtraction main --squash
 	git subtree pull --prefix=modules/Multiplicator Multiplicator ng --squash
 	@echo "Subtrees synchronized."
-
